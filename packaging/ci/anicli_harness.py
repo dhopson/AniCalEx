@@ -22,7 +22,6 @@ Exit code 0 when every case ended with the expected outcome.
 from __future__ import annotations
 
 import argparse
-import base64
 import functools
 import http.server
 import json
@@ -50,48 +49,45 @@ PORT = 8777
 VIDEO_SECONDS = 6
 CASE_TIMEOUT_S = 90
 FAKE_CURL_NAMES = ("curl", "curl_firefox135", "curl_chrome136", "curl_chrome116", "curl_ff117")
-EMBED_KEY = b"otaku-embed-v1"
 
-SHOWS = {"101": "Spike Show", "102": "Spike Show: Kōhen"}
+# provider ID: (AniList ID, MAL ID, romaji, English). ani-cli 5.2 lists the
+# English title when there is one, so the second show's romaji never appears.
+SHOWS = {
+    "spk101": ("9101", "8101", "Spike Show", None),
+    "spk102": ("9102", "8102", "Supaiku Shō: Kōhen", "Spike Show: Kōhen"),
+}
 
 
 # Fixtures --------------------------------------------------------------------
 
 
 def write_fixtures(directory: Path) -> None:
+    """Pages shaped like miruro's, as far as ani-cli 5.2's sed reads them: the
+    search page's items:[...] line, and a watch page with episode numbers on
+    one line and the stream tracks on another."""
     directory.mkdir(parents=True, exist_ok=True)
-    films = "".join(
-        f'<div class="film-detail"><h3 class="film-name"> '
-        f'<a href="/spike-show-{"" if id_ == "101" else "kohen-"}{id_}" '
-        f'title="{title}">{title}</a></h3></div>\n'
-        for id_, title in SHOWS.items()
-    )
-    (directory / "search.html").write_text(
-        f'<html><body>\n{films}<div id="main-sidebar"></div></body></html>', encoding="utf-8"
-    )
-    (directory / "empty.html").write_text("<html><body><p>No results</p></body></html>", encoding="utf-8")
-    for id_, slug in (("101", "spike-show-101"), ("102", "spike-show-kohen-102")):
-        items = "".join(
-            f'<a class="ep-item" data-number="{n}" data-id="{id_}{n:02d}" href="/watch/{slug}?ep={id_}{n:02d}"></a>'
-            for n in (1, 2, 3)
+    items = []
+    for id_, (anilist, mal, romaji, english) in SHOWS.items():
+        title = f'romaji:"{romaji}"' + (f',english:"{english}"' if english else "")
+        items.append(
+            f'{{id:"{id_}",external_ids:{{anilist:["{anilist}"],mal:["{mal}"]}},title:{{{title}}},format:"TV"}}'
         )
-        (directory / f"episodes-{id_}.html").write_text(json.dumps({"html": items}), encoding="utf-8")
-    embed = f"http://127.0.0.1:{PORT}/embed/mal/1/1"
-    data_hash = base64.b64encode(embed.encode()).decode()
-    (directory / "servers.html").write_text(
-        f'<div class="server-item" data-type="sub" data-server-name="ZokoAnime" data-hash="{data_hash}"></div>\n'
-        f'<div class="server-item" data-type="dub" data-server-name="ZokoAnime" data-hash="{data_hash}"></div>',
-        encoding="utf-8",
+    page = f"<html><body><script>\ndata={{items:[{','.join(items)}],entityItems:[]}};\n</script></body></html>"
+    (directory / "search.html").write_text(page, encoding="utf-8")
+    (directory / "empty.html").write_text("<html><body><p>No results</p></body></html>", encoding="utf-8")
+    server = (
+        f'{{server:"Local",headers:{{Referer:"http://127.0.0.1:{PORT}/"}},'
+        f'streams:[{{url:"http://127.0.0.1:{PORT}/ep.mp4",quality:"240p"}}]}}'
     )
-    # compact separators: ani-cli matches "src":"..." with no spaces
-    config = json.dumps(
-        {"sources": [{"src": f"http://127.0.0.1:{PORT}/master.m3u8"}], "subtitles": []}, separators=(",", ":")
-    ).encode()
-    blob = base64.b64encode(bytes(b ^ EMBED_KEY[i % len(EMBED_KEY)] for i, b in enumerate(config))).decode()
-    (directory / "embed.html").write_text(f'<script>window.__P="{blob}";</script>', encoding="utf-8")
-    (directory / "master.m3u8").write_text(
-        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=320x240,FRAME-RATE=25\nep.mp4\n", encoding="utf-8"
-    )
+    provider = f'providers:[{{provider:"fake",servers:[{server}]}}]'
+    tracks = ",".join(f'{{track:"{kind}",{provider}}}' for kind in ("sub", "dub"))
+    episodes = ",".join(f"{{number:{n}}}" for n in (1, 2, 3))
+    for id_ in SHOWS:
+        (directory / f"watch-{id_}.html").write_text(
+            f"<html><body><script>\nepisodes=[{episodes}];\nmedia={{tracks:[{tracks}],config:{{}}}};\n"
+            "</script></body></html>",
+            encoding="utf-8",
+        )
 
 
 def make_video(path: Path) -> None:
@@ -239,17 +235,19 @@ CONSOLE_CLASSES = ("ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "mintt
 # Cases -----------------------------------------------------------------------
 
 CASES = [
-    # name, query, episode, remembered result title, picker answer, mpv extras, expected outcome
-    ("pick_then_watch_to_end", "Spike Show", 1, None, "Spike Show", [], "watched"),
-    ("remembered_unicode_title_quit_partway", "Spike Show", 2, "Spike Show: Kōhen", None, ["quit_after"], "partial"),
-    ("episode_not_released", "Spike Show", 99, "Spike Show", None, [], "episode_not_found"),
-    ("no_search_results", "Nothing Here", 1, None, None, [], "show_not_found"),
-    ("pick_cancelled", "Spike Show", 1, None, "<cancel>", [], "cancelled"),
+    # name, query, episode, pick titles (strongest first), picker answer, mpv extras, expected outcome
+    ("pick_then_watch_to_end", "Spike Show", 1, [], "Spike Show", [], "watched"),
+    ("remembered_unicode_title_quit_partway", "Spike Show", 2, ["Spike Show: Kōhen"], None, ["quit_after"], "partial"),
+    # A romaji name ani-cli no longer lists falls through to the English one it does.
+    ("english_title_answers_alone", "Supaiku Sho", 1, ["Supaiku Shō: Kōhen", "Spike Show: Kōhen"], None, [], "watched"),
+    ("episode_not_released", "Spike Show", 99, ["Spike Show"], None, [], "episode_not_found"),
+    ("no_search_results", "Nothing Here", 1, [], None, [], "show_not_found"),
+    ("pick_cancelled", "Spike Show", 1, [], "<cancel>", [], "cancelled"),
 ]
 
 
 def run_case(case, ctx) -> dict:
-    name, query, episode, remembered, answer, extras, expected = case
+    name, query, episode, titles, answer, extras, expected = case
     session = ctx["sessions"] / name
     if session.exists():
         shutil.rmtree(session)
@@ -271,14 +269,14 @@ def run_case(case, ctx) -> dict:
         ANI_CLI_HIST_DIR=str(ctx["history"]),  # never touch the user's history
         ANI_CLI_LOG="0",
         ANICAL_PICK_DIR=str(session),
-        ANICAL_PICK_TITLE=remembered or "",
+        ANICAL_PICK_TITLES=json.dumps(titles),
         ANICAL_PLAYER=ctx["mpv"],
         ANICAL_PLAYER_KIND=ctx["kind"],
         ANICAL_PROGRESS_SCRIPT=str(REPO / "anical" / "playback" / "data" / "anical-progress.lua"),
         ANICAL_PROGRESS_OUT=str(progress),
         ANICAL_PLAYER_FLAGS=json.dumps(flags),
         ANICAL_SHIM_LOG=str(shim_log),
-        FAKE_HIANIME=str(ctx["fixtures"]),
+        FAKE_SITE=str(ctx["fixtures"]),
     )
     argv = ([ctx["bash"]] if WINDOWS else []) + [
         ctx["ani_cli"],
@@ -442,7 +440,7 @@ def main() -> int:
     write_fixtures(ctx["fixtures"])
     ctx["history"].mkdir(parents=True, exist_ok=True)
 
-    cases = [("real_source", args.real, args.episode, None, "<ask>", [], None)] if args.real else CASES
+    cases = [("real_source", args.real, args.episode, [], "<ask>", [], None)] if args.real else CASES
     if args.vlc:
         cases = [case for case in cases if "quit_after" not in case[5]]
     results = []

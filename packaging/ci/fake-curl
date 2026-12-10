@@ -1,25 +1,28 @@
 #!/bin/sh
-# Fake curl for spike S2: answers ani-cli 5.1.6's hianime requests from the
-# fixture files in $FAKE_HIANIME, so no request leaves the machine. Installed
+# Fake curl for the ani-cli harness: answers ani-cli 5.2's miruro requests from
+# the fixture files in $FAKE_SITE, so no request leaves the machine. Installed
 # under every name ani-cli tries (curl, curl_firefox135, ...).
-# ani-cli's hianime_curl always passes -w ' %{http_code}', so the status is appended.
+# ani-cli's miruro_curl always passes -w ' %{http_code}', so the status is appended.
 url=""
+query=""
 previous=""
 for arg in "$@"; do
-    case "$previous" in -e | -A | -w | --max-time | --ciphers | --tls13-ciphers) previous="$arg"; continue ;; esac
+    case "$previous" in
+        --data-urlencode) query="$arg"; previous="$arg"; continue ;;
+        -e | -A | -H | -w | --max-time | --ciphers | --tls13-ciphers) previous="$arg"; continue ;;
+    esac
     case "$arg" in http://* | https://*) [ -z "$url" ] && url="$arg" ;; esac
     previous="$arg"
 done
-printf "%s\n" "$url" >>"$FAKE_HIANIME/requests.log"
+printf "%s %s\n" "$url" "$query" >>"$FAKE_SITE/requests.log"
 case "$url" in
-    *"/search?keyword="*Nothing*) file=empty.html ;;
-    *"/search?keyword="*) file=search.html ;;
-    */api/theme/episode/list/*) file="episodes-${url##*/}.html" ;;
-    */api/theme/episode/servers*) file=servers.html ;;
-    */embed/*) file=embed.html ;;
-    *master.m3u8) file=master.m3u8 ;;
+    */search) case "$query" in *Nothing*) file=empty.html ;; *) file=search.html ;; esac ;;
+    */watch/*)
+        show="${url#*/watch/}"
+        file="watch-${show%%/*}.html"
+        ;;
     *) printf ' 404'; exit 22 ;;
 esac
-[ -f "$FAKE_HIANIME/$file" ] || { printf ' 404'; exit 22; }
-cat "$FAKE_HIANIME/$file"
+[ -f "$FAKE_SITE/$file" ] || { printf ' 404'; exit 22; }
+cat "$FAKE_SITE/$file"
 printf ' 200'

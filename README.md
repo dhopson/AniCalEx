@@ -175,7 +175,7 @@ Requirements:
   - Arch / CachyOS: `pacman -S python-gobject gtk4 libadwaita`
   - Fedora: `dnf install python3-gobject gtk4 libadwaita`
   - Debian / Ubuntu: `apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1` (check that the distribution's libadwaita is 1.8 or newer)
-- For playback: [`ani-cli`](https://github.com/pystardust/ani-cli) (tested with 5.1.0 and 5.1.6), and mpv, VLC or (on macOS) IINA.
+- For playback: [`ani-cli`](https://github.com/pystardust/ani-cli) (tested with 5.1.0, 5.1.6 and 5.2.0), and mpv, VLC or (on macOS) IINA.
 
 ```sh
 python3 -m venv --system-site-packages .venv   # system site packages expose the distro's `gi`
