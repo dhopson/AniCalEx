@@ -1,6 +1,6 @@
 """Playback through ani-cli: launch command, outcome rules, history parsing.
 
-How a launch works (verified against ani-cli 5.1.0 and 5.1.6):
+How a launch works (verified against ani-cli 5.1.0, 5.1.6 and 5.2.0):
 - `ani-cli --no-detach --exit-after-play -e N QUERY` searches, plays episode
   N in the foreground, and exits with the player's exit code. On Windows it
   runs as `bash.exe ani-cli ...` (Git for Windows).
@@ -8,7 +8,10 @@ How a launch works (verified against ani-cli 5.1.0 and 5.1.6):
   no path has to survive ani-cli's word splitting (paths with spaces work):
   - ANI_CLI_MENU=anical-pick replaces fzf. It gets the search results as
     "N Title" lines and answers with the chosen line (only consulted when
-    the search returns more than one result).
+    the search returns more than one result, which since 5.2 is nearly
+    always). Results are labelled with their English title when they have
+    one, else romaji, and carry no IDs, so the picker matches on the names
+    in `pick_titles`.
   - ANI_CLI_PLAYER=anical-mpv. ani-cli treats any player whose name contains
     "mpv" as mpv and waits for it, so the shim gets mpv's options whichever
     player the user chose, and starts that player with them translated. It
@@ -26,9 +29,12 @@ import re
 import shlex
 import unicodedata
 import urllib.parse
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+
+from anical.domain.models import AnimeDraft
 
 WATCHED_PERCENT = 90.0
 MODES = ("sub", "dub")
@@ -140,6 +146,14 @@ def sanitize_query(title: str) -> str:
     return " ".join(cleaned.split()) or title.strip()
 
 
+def pick_titles(mapping: PlaybackMapping, anime: AnimeDraft) -> list[str]:
+    """Names the picker may answer with on its own, strongest first: the result
+    the user chose before, then the show's names in the order ani-cli labels
+    results (English, else romaji). Native-script titles never appear there."""
+    names = (mapping.result_title, anime.title_en, anime.title, *anime.synonyms)
+    return list(dict.fromkeys(name.strip() for name in names if name and name.strip()))
+
+
 def build_launch(
     config: PlaybackConfig,
     executable: str,
@@ -149,10 +163,12 @@ def build_launch(
     helpers: Path,
     progress_script: Path,
     base_path: str = "",
+    titles: Sequence[str] = (),
 ) -> Launch:
     """The argument vector and environment for one playback. No shell is involved:
     the query is a single argument whatever characters it contains. `helpers` is
-    the folder holding anical-pick and anical-mpv; it goes first on PATH."""
+    the folder holding anical-pick and anical-mpv; it goes first on PATH.
+    `titles` (from `pick_titles`) are the names the picker may answer with."""
     episode = mapping.anicli_episode(episode_number)
     if episode < 1:
         raise PlaybackError(
@@ -174,7 +190,8 @@ def build_launch(
         "ANICAL_PROGRESS_SCRIPT": str(progress_script),
         "ANICAL_PROGRESS_OUT": str(progress_path),
         "ANICAL_PICK_DIR": str(session_dir),
-        "ANICAL_PICK_TITLE": mapping.result_title or "",
+        # ASCII-escaped JSON survives any console code page on the way through Git Bash.
+        "ANICAL_PICK_TITLES": json.dumps(list(titles)),
     }
     return Launch(argv, env, progress_path)
 

@@ -44,6 +44,7 @@ from anical.domain.playback import (
     decide,
     expand_external,
     parse_progress,
+    pick_titles,
     sanitize_query,
 )
 from anical.platform import System, current
@@ -267,7 +268,14 @@ class PlaybackController(GObject.Object):
                 self._helpers = install_helpers(self._runtime_dir / "helpers")
             directory = Path(tempfile.mkdtemp(prefix="session-", dir=self._runtime_dir))
             launch = build_launch(
-                config, executable, mapping, episode.number, directory, *self._helpers, os.environ.get("PATH", "")
+                config,
+                executable,
+                mapping,
+                episode.number,
+                directory,
+                *self._helpers,
+                os.environ.get("PATH", ""),
+                pick_titles(mapping, anime),
             )
             process, terminal = _spawn(launch.argv, {**os.environ, **launch.env})
         except (PlaybackError, OSError) as e:

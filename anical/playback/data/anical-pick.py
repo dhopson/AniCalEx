@@ -3,7 +3,10 @@
 ani-cli runs it as `anical-pick PROMPT` (found on PATH) with choices on stdin, one per line,
 as "N Title", and reads the chosen line from stdout (an empty answer cancels).
 
-- If ANICAL_PICK_TITLE matches exactly one choice, that choice is printed.
+- ANICAL_PICK_TITLES is a JSON list of names, strongest first. The first name
+  that matches any choice decides: one match is printed; two or more mean the
+  name is ambiguous, so the user is asked rather than trusting a weaker name.
+  Matching ignores case and punctuation, since sources mix ' and ’.
 - Otherwise the choices are written to $ANICAL_PICK_DIR/choices.json and the
   picker waits for AniCal to write answer.json ({"index": "N"} or {"index": null}).
 - ani-cli's post-playback menu (only reached with non-mpv players) is answered
@@ -23,7 +26,28 @@ POLL_S = 0.2
 
 
 def normalize(text):
-    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+    text = unicodedata.normalize("NFKC", text).casefold()
+    return " ".join("".join(c if c.isalnum() else " " for c in text).split())
+
+
+def wanted_titles():
+    try:
+        titles = json.loads(os.environ.get("ANICAL_PICK_TITLES") or "[]")
+    except ValueError:
+        return []
+    return [t for t in titles if isinstance(t, str)] if isinstance(titles, list) else []
+
+
+def match(choices, titles):
+    """The one choice the strongest matching name points to, or None."""
+    for title in titles:
+        wanted = normalize(title)
+        if not wanted:
+            continue
+        matches = [c for c in choices if normalize(c["title"]) == wanted]
+        if matches:
+            return matches[0] if len(matches) == 1 else None
+    return None
 
 
 def write_atomic(path, data):
@@ -48,12 +72,10 @@ def main():
         index, _, title = line.partition(" ")
         choices.append({"index": index, "title": title.strip(), "line": line})
 
-    wanted = normalize(os.environ.get("ANICAL_PICK_TITLE", ""))
-    if wanted:
-        matches = [c for c in choices if normalize(c["title"]) == wanted]
-        if len(matches) == 1:
-            print(matches[0]["line"])
-            return 0
+    chosen = match(choices, wanted_titles())
+    if chosen is not None:
+        print(chosen["line"])
+        return 0
 
     directory = os.environ.get("ANICAL_PICK_DIR")
     if not directory or not choices:

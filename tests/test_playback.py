@@ -23,6 +23,7 @@ from anical.domain.playback import (
     history_for,
     parse_history,
     parse_progress,
+    pick_titles,
     sanitize_query,
 )
 from anical.playback import install_helpers
@@ -40,11 +41,11 @@ def helpers(tmp_path):
     return install_helpers(tmp_path / "helpers")
 
 
-def launch_for(tmp_path, helpers, mapping=None, episode=5, config=FAKE_CONFIG, session=None):
+def launch_for(tmp_path, helpers, mapping=None, episode=5, config=FAKE_CONFIG, session=None, titles=()):
     session = session or tmp_path / "session"
     session.mkdir(exist_ok=True)
     mapping = mapping or PlaybackMapping(1, "Some Show")
-    return build_launch(config, FAKE_ANI_CLI, mapping, episode, session, *helpers, os.environ.get("PATH", ""))
+    return build_launch(config, FAKE_ANI_CLI, mapping, episode, session, *helpers, os.environ.get("PATH", ""), titles)
 
 
 def run(launch, answer=None, **fake_env):
@@ -82,9 +83,11 @@ def test_sanitize_query(title, query):
 def test_launch_uses_an_argument_vector(tmp_path, helpers):
     title = 'Show; rm -rf ~ $(id) `x` "q"'
     mapping = PlaybackMapping(1, title, "Chosen", episode_offset=12, mode="dub")
-    launch = launch_for(tmp_path, helpers, mapping, episode=3, config=PlaybackConfig(quality="720p", player="/opt/mpv"))
+    config = PlaybackConfig(quality="720p", player="/opt/mpv")
+    launch = launch_for(tmp_path, helpers, mapping, episode=3, config=config, titles=["Kōhen"])
     assert launch.argv == [FAKE_ANI_CLI, "--no-detach", "--exit-after-play", "--dub", "-q", "720p", "-e", "15", title]
-    assert launch.env["ANICAL_PICK_TITLE"] == "Chosen"
+    assert json.loads(launch.env["ANICAL_PICK_TITLES"]) == ["Kōhen"]
+    assert launch.env["ANICAL_PICK_TITLES"].isascii()
     # Helpers are called by name from a folder put first on PATH.
     assert (launch.env["ANI_CLI_MENU"], launch.env["ANI_CLI_PLAYER"]) == ("anical-pick", "anical-mpv")
     assert launch.env["PATH"].split(os.pathsep)[0] == str(helpers[0])
@@ -306,7 +309,8 @@ def test_player_exit_status_comes_back(tmp_path, helpers):
 def test_remembered_title_is_picked_automatically(tmp_path, helpers):
     mapping = PlaybackMapping(1, "Show", result_title="Show Season 2")
     code, progress, _ = run(
-        launch_for(tmp_path, helpers, mapping),
+        # "Show" is also listed, but the remembered result is the stronger name.
+        launch_for(tmp_path, helpers, mapping, titles=pick_titles(mapping, AnimeDraft(title="Show"))),
         results="Show|Show Season 2|Show Movie",
         progress='{"reason":"quit","percent":10}',
     )
@@ -351,7 +355,7 @@ def test_picker_quits_ani_cli_menu_after_non_mpv_playback(helpers):
 
 def test_picker_reads_and_answers_utf8(tmp_path, helpers):
     # The picker forces UTF-8 itself; Windows would otherwise use the console code page.
-    env = {**os.environ, "ANICAL_PICK_TITLE": "Spike Show: Kōhen"}
+    env = {**os.environ, "ANICAL_PICK_TITLES": json.dumps(["Spike Show: Kōhen"])}
     reply = subprocess.run(
         [str(helpers[0] / "anical-pick"), "Select anime: "],
         input="1 Spike Show\n2 Spike Show: Kōhen\n".encode(),
@@ -359,6 +363,74 @@ def test_picker_reads_and_answers_utf8(tmp_path, helpers):
         env=env,
     )
     assert reply.stdout == "2 Spike Show: Kōhen\n".encode()
+
+
+# What ani-cli 5.2 lists for "Sekai Saikyou no Majo Hajimemashita": English labels, fuzzy matches.
+WITCH_RESULTS = "1 The World's Strongest Witch\n2 I Parry Everything\n3 The World's Strongest Rearguard\n"
+
+
+def pick(tmp_path, helpers, results, titles):
+    """The picker's answer, or None if it asked the user instead."""
+    env = {**os.environ, "ANICAL_PICK_TITLES": json.dumps(titles), "ANICAL_PICK_DIR": str(tmp_path)}
+    process = subprocess.Popen(
+        [str(helpers[0] / "anical-pick"), "Select anime: "],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        env=env,
+        text=True,
+        encoding="utf-8",
+    )
+    process.stdin.write(results)
+    process.stdin.close()
+    deadline = time.monotonic() + 10
+    while process.poll() is None:
+        if (tmp_path / "choices.json").exists():
+            (tmp_path / "answer.json").write_text('{"index": null}')
+            process.wait(10)
+            return None
+        assert time.monotonic() < deadline, "picker neither answered nor asked"
+        time.sleep(0.05)
+    return process.stdout.read().strip() or None
+
+
+def test_picker_answers_with_the_english_title(tmp_path, helpers):
+    titles = pick_titles(
+        PlaybackMapping(1, "Sekai Saikyou no Majo Hajimemashita"),
+        AnimeDraft(title="Sekai Saikyou no Majo, Hajimemashita", title_en="The World's Strongest Witch"),
+    )
+    assert pick(tmp_path, helpers, WITCH_RESULTS, titles) == "1 The World's Strongest Witch"
+
+
+def test_picker_prefers_the_remembered_result(tmp_path, helpers):
+    titles = ["The World's Strongest Rearguard", "The World's Strongest Witch"]
+    assert pick(tmp_path, helpers, WITCH_RESULTS, titles) == "3 The World's Strongest Rearguard"
+
+
+def test_picker_falls_through_a_name_ani_cli_no_longer_lists(tmp_path, helpers):
+    # A romaji result title remembered before ani-cli 5.2 started labelling results in English.
+    titles = ["Sekai Saikyou no Majo, Hajimemashita (12 episodes)", "The World's Strongest Witch"]
+    assert pick(tmp_path, helpers, WITCH_RESULTS, titles) == "1 The World's Strongest Witch"
+
+
+def test_picker_asks_when_the_strongest_matching_name_is_ambiguous(tmp_path, helpers):
+    results = "1 Hunter x Hunter\n2 Hunter x Hunter!\n3 Hunter x Hunter (2011)\n"
+    # "Hunter x Hunter (2011)" would match once, but a stronger name already matched twice.
+    assert pick(tmp_path, helpers, results, ["Hunter x Hunter", "Hunter x Hunter (2011)"]) is None
+    assert (tmp_path / "choices.json").exists()
+
+
+def test_picker_ignores_punctuation_and_case(tmp_path, helpers):
+    assert pick(tmp_path, helpers, WITCH_RESULTS, ["the world’s strongest  witch"]) == "1 The World's Strongest Witch"
+
+
+def test_picker_asks_without_names(tmp_path, helpers):
+    assert pick(tmp_path, helpers, WITCH_RESULTS, ["", "!!!"]) is None
+
+
+def test_pick_titles_order_and_duplicates():
+    anime = AnimeDraft(title="Romaji", title_en="English", title_ja="日本語", synonyms=("Alt", "English"))
+    assert pick_titles(PlaybackMapping(1, "q", "Chosen"), anime) == ["Chosen", "English", "Romaji", "Alt"]
+    assert pick_titles(PlaybackMapping(1, "q", " Romaji "), AnimeDraft(title="Romaji")) == ["Romaji"]
 
 
 # Link or command ("external")
