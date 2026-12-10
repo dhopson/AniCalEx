@@ -35,6 +35,11 @@
   <url type="homepage">https://github.com/dhopson/AniCalEx</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.8" date="2026-12-10">
+      <description>
+        <p>The Intel Mac version is now built with MacPorts.</p>
+      </description>
+    </release>
     <release version="0.2.7" date="2026-12-09">
       <description>
         <p>Works with ani-cli 5.2. Fixes.</p>
