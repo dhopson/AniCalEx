@@ -1,5 +1,8 @@
-# macOS: tests, then an ad-hoc signed .dmg per architecture from Homebrew's GTK,
-# each self-tested with Homebrew hidden, on every push to main and pull request.
+# macOS: tests, then an ad-hoc signed .dmg per architecture, each self-tested
+# with its package manager hidden, on every push to main and pull request.
+# Apple Silicon builds from Homebrew's GTK. Intel builds from MacPorts', because
+# Homebrew stopped building Intel bottles in September 2026: every GTK library
+# then compiled from source, and the job ran out of time.
 # release.yml also calls it for a v* tag, and makes the draft release once all
 # three systems pass. linux.yml, macos.yml and windows.yml are separate so the
 # README can show each system's build status.
@@ -44,22 +47,54 @@ jobs:
   macos:
     name: macos-${{ matrix.arch }} (build)
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    # MacPorts compiles GTK itself (see below), which takes a while on Intel runners.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { arch: arm64, runner: macos-15 }
-          - { arch: x86_64, runner: macos-15-intel }
+          - arch: arm64
+            runner: macos-15
+            packages: homebrew
+            python: /opt/homebrew/opt/python@3.*/bin/python3.[0-9]*
+            hide: /opt/homebrew
+          - arch: x86_64
+            runner: macos-15-intel
+            packages: macports
+            python: /opt/local/bin/python3.13  # the one py313-gobject3 is built for
+            # The runner also has an Intel Homebrew; hide it too.
+            hide: /opt/local /usr/local/Cellar /usr/local/opt /usr/local/etc
+    env:
+      MACPORTS_VERSION: "2.12.7"
+      # From MacPorts-2.12.7.chk.txt in the MacPorts release.
+      MACPORTS_SHA256: 87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63
     steps:
       - uses: actions/checkout@v7
 
       - name: Install GTK stack (Homebrew)
+        if: matrix.packages == 'homebrew'
         run: brew install gtk4 libadwaita pygobject3 adwaita-icon-theme librsvg
+
+      # MacPorts ships binaries only for default variants, and gtk4's default is
+      # X11, which would need XQuartz. So gtk4 alone compiles from source with the
+      # native macOS backend; everything else installs from MacPorts' binaries.
+      - name: Install GTK stack (MacPorts)
+        if: matrix.packages == 'macports'
+        run: |
+          pkg="MacPorts-$MACPORTS_VERSION-15-Sequoia.pkg"
+          curl -fsSL -o "$RUNNER_TEMP/$pkg" \
+            "https://github.com/macports/macports-base/releases/download/v$MACPORTS_VERSION/$pkg"
+          echo "$MACPORTS_SHA256  $RUNNER_TEMP/$pkg" | shasum -a 256 -c -
+          sudo installer -pkg "$RUNNER_TEMP/$pkg" -target /
+          echo /opt/local/sbin >> "$GITHUB_PATH"
+          echo /opt/local/bin >> "$GITHUB_PATH"
+          sudo /opt/local/bin/port -N selfupdate
+          sudo /opt/local/bin/port -N install gtk4 +quartz -x11
+          sudo /opt/local/bin/port -N install libadwaita py313-gobject3 adwaita-icon-theme librsvg
 
       - name: Virtualenv with PyInstaller
         run: |
-          for py in "$(brew --prefix)"/opt/python@3.*/bin/python3.[0-9]*; do
+          for py in ${{ matrix.python }}; do
             if "$py" -c "import gi" 2>/dev/null; then PY="$py"; fi
           done
           "$PY" -m venv --system-site-packages venv
@@ -84,15 +119,11 @@ jobs:
           ln -s /Applications dmg/Applications
           hdiutil create -volname AniCal -srcfolder dmg -ov -format UDZO "out/AniCal-$version-macos-${{ matrix.arch }}.dmg"
 
-      # Hide Homebrew so the bundle can't fall back to its libraries or data (as in S1).
-      - name: Self-test, relocated with Homebrew hidden
+      # Hide the package manager so the bundle can't fall back to its libraries or data (as in S1).
+      - name: Self-test, relocated with the package manager hidden
         run: |
           ditto dist/AniCal.app "$RUNNER_TEMP/AniCal.app"
-          if [ "${{ matrix.arch }}" = arm64 ]; then
-            sudo mv /opt/homebrew /opt/homebrew-hidden
-          else
-            for dir in Cellar opt etc; do sudo mv "/usr/local/$dir" "/usr/local/$dir-hidden"; done
-          fi
+          for dir in ${{ matrix.hide }}; do sudo mv "$dir" "$dir-hidden"; done
           /usr/bin/python3 packaging/ci/run_selftest.py out/selftest -- "$RUNNER_TEMP/AniCal.app/Contents/MacOS/AniCal"
 
       # A screenshot of each setup wizard step, for review only.

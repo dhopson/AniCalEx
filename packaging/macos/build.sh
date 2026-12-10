@@ -3,15 +3,15 @@
 # then starts a copy of the app in self-test mode. The same steps as the macos
 # build job in .github/workflows/macos.yml. Run from anywhere:
 #
-#   packaging/macos/build.sh [--arch arm64|x86_64] [--skip-selftest] [--screenshots]
+#   packaging/macos/build.sh [--skip-selftest] [--screenshots]
 #
-# --arch         defaults to this Mac's. An Apple Silicon Mac can also build for
-#                Intel, through a second, Intel Homebrew in /usr/local run under
-#                Rosetta (untested). An Intel Mac can only build for Intel.
 # --screenshots  also opens each setup wizard step and Preferences, and saves a
 #                screenshot and report of each.
 #
-# Needs Homebrew; installs the GTK stack from it if missing. Writes:
+# Builds for the Mac it runs on, with GTK from Homebrew on Apple Silicon and from
+# MacPorts on Intel, and installs the GTK stack if missing. Intel uses MacPorts
+# because Homebrew stopped building Intel bottles in September 2026, so every
+# GTK library would compile from source. Writes:
 #   dist/macos-ARCH/AniCal.app
 #   out/AniCal-VERSION-macos-ARCH.dmg
 #   out/macos-ARCH-selftest/          (report.json, report.log, screenshot.png)
@@ -22,7 +22,6 @@ selftest=1
 screenshots=0
 while [ $# -gt 0 ]; do
     case "$1" in
-        --arch) arch="${2:?--arch needs arm64 or x86_64}"; shift 2 ;;
         --skip-selftest) selftest=0; shift ;;
         --screenshots) screenshots=1; shift ;;
         -h|--help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
@@ -34,22 +33,9 @@ say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 die() { printf '\n\033[1;31mError: %s\033[0m\n' "$*" >&2; exit 1; }
 
 case "$arch" in
-    arm64) brew=/opt/homebrew/bin/brew ;;
-    x86_64) brew=/usr/local/bin/brew ;;
-    *) die "--arch must be arm64 or x86_64, not $arch" ;;
+    arm64 | x86_64) ;;
+    *) die "This Mac's architecture, $arch, isn't one AniCal builds for" ;;
 esac
-
-# Under Rosetta, uname reports x86_64, so the second run doesn't come back here.
-if [ "$arch" != "$(uname -m)" ]; then
-    [ "$arch" = x86_64 ] || die "An Intel Mac can't build for Apple Silicon."
-    [ -x "$brew" ] || die "Building for Intel needs Intel Homebrew in /usr/local. Install it with:
-  arch -x86_64 /bin/bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""
-    say "Building for Intel under Rosetta"
-    again="--arch x86_64"
-    [ "$selftest" = 1 ] || again="$again --skip-selftest"
-    [ "$screenshots" = 0 ] || again="$again --screenshots"
-    exec arch -x86_64 /bin/bash "$0" $again
-fi
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
@@ -58,27 +44,54 @@ dist="dist/macos-$arch"
 version="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' anical/__init__.py)"
 [ -n "$version" ] || die "Couldn't read __version__ from anical/__init__.py"
 
-[ -x "$brew" ] || die "Homebrew isn't installed at $brew. Install it from https://brew.sh"
-eval "$("$brew" shellenv)"  # its rsvg-convert and python first on PATH
+if [ "$arch" = arm64 ]; then
+    brew=/opt/homebrew/bin/brew
+    [ -x "$brew" ] || die "Homebrew isn't installed at $brew. Install it from https://brew.sh"
+    eval "$("$brew" shellenv)"  # its rsvg-convert and python first on PATH
 
-say "GTK stack from Homebrew"
-formulae="gtk4 libadwaita pygobject3 adwaita-icon-theme librsvg"
-missing=""
-for formula in $formulae; do
-    brew list --versions "$formula" >/dev/null || missing="$missing $formula"
-done
-if [ -n "$missing" ]; then
-    brew install $missing
+    say "GTK stack from Homebrew"
+    formulae=(gtk4 libadwaita pygobject3 adwaita-icon-theme librsvg)
+    missing=()
+    for formula in "${formulae[@]}"; do
+        brew list --versions "$formula" >/dev/null || missing+=("$formula")
+    done
+    if [ ${#missing[@]} -gt 0 ]; then
+        brew install "${missing[@]}"
+    else
+        echo "Already installed: ${formulae[*]}"
+    fi
+    pythons=("$(brew --prefix)"/opt/python@3.*/bin/python3.[0-9]*)
+    reinstall="brew reinstall pygobject3"
 else
-    echo "Already installed:$(printf ' %s' $formulae)"
+    [ -x /opt/local/bin/port ] || die "MacPorts isn't installed. Install it from https://www.macports.org/install.php"
+    export PATH="/opt/local/bin:/opt/local/sbin:$PATH"  # its rsvg-convert and python first
+
+    say "GTK stack from MacPorts"
+    # gtk4 defaults to X11 (needing XQuartz); +quartz compiles it from source with
+    # the native backend. The rest are MacPorts' binaries.
+    if [[ "$(port -q installed gtk4)" != *+quartz* ]]; then
+        sudo port -N install gtk4 +quartz -x11
+    fi
+    ports=(libadwaita py313-gobject3 adwaita-icon-theme librsvg)
+    missing=()
+    for name in "${ports[@]}"; do
+        [ -n "$(port -q installed "$name")" ] || missing+=("$name")
+    done
+    if [ ${#missing[@]} -gt 0 ]; then
+        sudo port -N install "${missing[@]}"
+    else
+        echo "Already installed: gtk4 +quartz ${ports[*]}"
+    fi
+    pythons=(/opt/local/bin/python3.13)  # the one py313-gobject3 is built for
+    reinstall="sudo port -n upgrade --force py313-gobject3"
 fi
 
 say "Python environment ($work/venv)"
 python=""
-for candidate in "$(brew --prefix)"/opt/python@3.*/bin/python3.[0-9]*; do
+for candidate in "${pythons[@]}"; do
     if [ -x "$candidate" ] && "$candidate" -c "import gi" 2>/dev/null; then python="$candidate"; fi
 done
-[ -n "$python" ] || die "No Homebrew Python can import gi. Try: brew reinstall pygobject3"
+[ -n "$python" ] || die "No Python from the package manager can import gi. Try: $reinstall"
 if [ ! -x "$work/venv/bin/python" ] || ! "$work/venv/bin/python" -c "import gi" 2>/dev/null; then
     rm -rf "$work/venv"
     "$python" -m venv --system-site-packages "$work/venv"
@@ -106,7 +119,7 @@ ln -s /Applications "$work/dmg/Applications"
 hdiutil create -volname AniCal -srcfolder "$work/dmg" -ov -format UDZO "$dmg"
 
 if [ "$selftest" = 1 ]; then
-    # A moved copy, as after installing. Homebrew stays in place here (CI hides it),
+    # A moved copy, as after installing. The package manager stays in place here (CI hides it),
     # so a missing library could go unnoticed; the CI self-test catches that.
     say "Self-test (a window opens for a few seconds)"
     rm -rf "$work/selftest"

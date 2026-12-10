@@ -194,8 +194,10 @@ UI smoke tests (`tests/test_ui_smoke.py`) build the real widgets and are skipped
 PyInstaller can't build for another system, so each build runs on the system it's for. All of them freeze the same recipe, `packaging/pyinstaller/anical.spec`. Each script installs what it can, says what's missing, and ends by starting the built app in self-test mode (a window opens for a few seconds). Results go to `dist/` and `out/`.
 
 - **Linux (Arch package):** `cd packaging && makepkg -si`.
-- **macOS:** `packaging/macos/build.sh` needs [Homebrew](https://brew.sh), and installs the GTK stack from it if missing. It builds `AniCal.app`, signs it ad hoc, and makes `out/AniCal-VERSION-macos-ARCH.dmg`.
-  - It builds for the Mac it runs on. An Apple Silicon Mac can also build the Intel version with `--arch x86_64`, using a second, Intel Homebrew in `/usr/local` under Rosetta (untested). An Intel Mac can only build the Intel version.
+- **macOS:** `packaging/macos/build.sh` builds `AniCal.app`, signs it ad hoc, and makes `out/AniCal-VERSION-macos-ARCH.dmg`. It builds for the Mac it runs on, and installs the GTK stack if missing:
+  - Apple Silicon needs [Homebrew](https://brew.sh).
+  - Intel needs [MacPorts](https://www.macports.org/install.php), and asks for your password to install with it. Its GTK 4 is compiled with the native macOS backend, which takes a while the first time.
+  - Intel builds switched from Homebrew to MacPorts in 0.2.8. Homebrew stopped building packages for Intel Macs in September 2026, so a Homebrew build compiles every GTK library from source.
   - `--screenshots` also saves a screenshot and report of each setup wizard step and of Preferences.
 - **Windows:** `powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1` makes `out\AniCal-VERSION-windows-x64-setup.exe` and a portable zip.
   - Install these once: MSYS2 (`winget install MSYS2.MSYS2`), Python from python.org for the toast helper (`winget install Python.Python.3.13`), and Inno Setup 6 (`winget install JRSoftware.InnoSetup`). The script installs the GTK stack into MSYS2 itself.
